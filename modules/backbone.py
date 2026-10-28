@@ -131,7 +131,7 @@ class Backbone(nn.Module):
     """Frozen backbone, run stage by stage on [B, C, H, W] maps so that the student
     can re-enter it after an adapter."""
 
-    def __init__(self, name: str = "wide_resnet50_2", max_block: int = 3):
+    def __init__(self, name: str = "hiera_tiny_224", max_block: int = 3):
         super().__init__()
         if name not in BACKBONES:
             raise ValueError(f"unknown backbone {name!r}, options: {list(BACKBONES)}")

@@ -55,11 +55,11 @@ class AdapTS(nn.Module):
     def forward(self, x: torch.Tensor):
         teacher, student = self.backbone(x, self.adapters)
         if not self.training:
-            return self.post_process(teacher, student)
+            return self.post_process(teacher, student, x.shape[-2:])
 
         return (teacher, student)
 
-    def post_process(self, t_feat, s_feat, output_shape=(256, 256)) -> torch.Tensor:
+    def post_process(self, t_feat, s_feat, output_shape) -> torch.Tensor:
         """
         This method actually produces the anomaly maps for evalution purposes
 

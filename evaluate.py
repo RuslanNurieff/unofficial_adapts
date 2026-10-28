@@ -13,13 +13,8 @@ METRICS = [
     ProAuc(MetricLvl.PIXEL),
     AvgPrec(MetricLvl.PIXEL),
     F1(MetricLvl.PIXEL),
+    F1(MetricLvl.IMAGE),
 ]
-
-"""
-Might apply Gaussian Blur to anomaly map later
-from utils.anomaly import gaussian_blur
-amap = gaussian_blur(amap.float(), self.sigma) then return the a_score by map.flatten(1).amax(dim=1)
-"""
 
 
 @torch.no_grad()
