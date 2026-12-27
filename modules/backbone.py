@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from functools import partial
-
+from contextlib import nullcontext
 import hiera
 import torch
 import torch.nn.functional as F
@@ -151,30 +151,28 @@ class Backbone(nn.Module):
         # what teacher and student are compared on; the student re-enters the next
         # block with the raw adapted features
         self.readouts = nn.ModuleList(readouts[:max_block])
-        self.requires_grad_(False)
-        self.eval()
 
     def train(self, mode: bool = True):
-        return super().train(False)
+        super().train(mode)
+        if mode:
+            self.requires_grad_(False)
+            self.eval()
+        return self
 
-    def forward(self, x: Tensor, adapters: nn.ModuleDict):
-        first, last = min(adapters.as_dict()), max(adapters.as_dict())
-        teacher, student = {}, {}
+    def eval(self):
+        super().eval()
+        if self.training:
+            self.requires_grad_(False)
+        return self
 
-        with torch.no_grad():
-            h = self.stem((x - self.mean) / self.std)
-            for i in range(1, last + 1):
-                h = self.blocks[i - 1](h)
-                if i == first:
-                    s = h
-                if i in adapters:
-                    teacher[i] = self.readouts[i - 1](h)
+    def forward(self, x: Tensor, adapter_layers: list[int]):
+        readouts = {}
 
-        for i in range(first, last + 1):
-            if i > first:
-                s = self.blocks[i - 1](s)
-            if i in adapters:
-                s = adapters[i](s)
-                student[i] = self.readouts[i - 1](s)
+        h = self.stem((x - self.mean) / self.std)
+        for i in range(1, self.max_block + 1):
+            h = self.blocks[i - 1](h)
+            if i in adapter_layers:
+                r = self.readouts[i - 1](h)
+                readouts[i] = r
 
-        return teacher, student
+        return readouts

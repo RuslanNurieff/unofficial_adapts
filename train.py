@@ -31,9 +31,9 @@ def train(
     if device.type == "cuda":
         torch.backends.cudnn.benchmark = True  # fixed input size -> faster convs
 
-    model = AdapTS(list(adapter_layers), adapter_ratio, backbone).to(device)
+    model = AdapTS(list(adapter_layers), backbone).to(device)
     optimizer = torch.optim.AdamW(
-        model.trainable_parameters(), lr=lr, weight_decay=weight_decay
+        model.parameters(), lr=lr, weight_decay=0
     )
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
 
@@ -59,7 +59,7 @@ def train(
         is_last = epoch == epochs - 1
         epoch_start = time.perf_counter()
         model.train()  # adapters go to train mode, backbone stays in eval
-        totals = {"loss": 0.0, **{f"loss_layer{k}": 0.0 for k in model.adapted_layers}}
+        totals = {"loss": 0.0, **{f"loss_layer{k}": 0.0 for k in model.adapter_layers}}
 
         counter = (
             FlopCounterMode(display=False) if is_last else contextlib.nullcontext()
@@ -100,7 +100,7 @@ def train(
         }
         log.update({f"train/{k}": v / n for k, v in totals.items()})
 
-        model.save(os.path.join(out_dir, "last.pt"))
+        # model.save(os.path.join(out_dir, "last.pt"))
         if is_last:
             get_flop_count = fc.get_total_flops() / image.shape[0]
             print(f"Training FLOPs per sample: {get_flop_count / 1e9:.2f} GFLOPs")
@@ -112,7 +112,7 @@ def train(
             print("  eval: " + ", ".join(f"{k} {v:.4f}" for k, v in report.items()))
             if report[eval_key] > best:
                 best = report[eval_key]
-                model.save(os.path.join(out_dir, "best.pt"))
+                # model.save(os.path.join(out_dir, "best.pt"))
             log.update({f"eval/{k}": v for k, v in report.items()})
             log[f"eval/best_{eval_key}"] = best
 

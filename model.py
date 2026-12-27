@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn  # noqa
 import torch.nn.functional as F
 
-from modules.adapters import AdapterSet
+from modules.adapters import LoraLayer, add_lora
 from modules.backbone import Backbone
 
 
@@ -10,30 +10,36 @@ class AdapTS(nn.Module):
     def __init__(
         self,
         adapter_layers: list[int],
-        adapter_ratio: float = 1,
         backbone: str = "hiera_tiny_224",
     ):
         super().__init__()
-        self.config = {
-            "adapter_layers": list(adapter_layers),
-            "adapter_ratio": adapter_ratio,
-            "backbone": backbone,
-        }
+        # self.config = {
+        #     "adapter_layers": list(adapter_layers),
+        #     "adapter_ratio": adapter_ratio,
+        #     "backbone": backbone,
+        # }
+        self.adapter_layers = adapter_layers
+
         self.backbone = Backbone(backbone, max_block=max(adapter_layers))
-        unknown = set(adapter_layers) - self.backbone.channels.keys()
-        if unknown:
-            raise ValueError(f"unknown adapter layers {sorted(unknown)}")
-        self.adapted_layers = {
-            k: v for k, v in self.backbone.channels.items() if k in adapter_layers
-        }
+        self.backbone.requires_grad_(False)
+        self.backbone.eval()
 
-        self.adapters = AdapterSet(
-            self.adapted_layers,
-            adapter_ratio,
-        )
+        self.student = Backbone(backbone, max_block=max(adapter_layers))
 
-    def trainable_parameters(self):
-        return [*self.adapters.parameters()]
+        for i in adapter_layers:
+            add_lora(self.student.blocks[i - 1], targets=("proj", "qkv"), r=8, alpha=16) #blocks start with 0, but adapter layers start with 1
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        self.backbone.eval()
+        self.backbone.requires_grad_(False)
+        self.student.requires_grad_(False)
+        if mode:
+            for m in self.student.modules():
+                if isinstance(m, LoraLayer):
+                    m.A.requires_grad_(True)
+                    m.B.requires_grad_(True)
+        return self
 
     def save(self, path):
         # the frozen backbone comes from pretrained weights, no need to store it
@@ -53,7 +59,8 @@ class AdapTS(nn.Module):
         return model
 
     def forward(self, x: torch.Tensor):
-        teacher, student = self.backbone(x, self.adapters)
+        teacher = self.backbone(x, self.adapter_layers)
+        student = self.student(x, self.adapter_layers)
         if not self.training:
             return self.post_process(teacher, student, x.shape[-2:])
 
