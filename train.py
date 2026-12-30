@@ -32,8 +32,9 @@ def train(
         torch.backends.cudnn.benchmark = True  # fixed input size -> faster convs
 
     model = AdapTS(list(adapter_layers), backbone).to(device)
+    model.train()
     optimizer = torch.optim.AdamW(
-        model.parameters(), lr=lr, weight_decay=0
+        model.trainable_parameters(), lr=lr, weight_decay=0
     )
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
 
@@ -47,7 +48,12 @@ def train(
     )
 
     # not trusting myself, might somewhere activate the backbone
-    assert not any(p.requires_grad for p in model.backbone.parameters())
+    assert model.trainable_parameters(), "no trainable LoRA parameters"
+    assert all(
+        name.endswith(".A") or name.endswith(".B")
+        for name, param in model.named_parameters()
+        if param.requires_grad
+    )
 
     os.makedirs(out_dir, exist_ok=True)
     best = float("-inf")
@@ -100,7 +106,7 @@ def train(
         }
         log.update({f"train/{k}": v / n for k, v in totals.items()})
 
-        # model.save(os.path.join(out_dir, "last.pt"))
+        model.save(os.path.join(out_dir, "last.pt"))
         if is_last:
             get_flop_count = fc.get_total_flops() / image.shape[0]
             print(f"Training FLOPs per sample: {get_flop_count / 1e9:.2f} GFLOPs")
@@ -112,7 +118,7 @@ def train(
             print("  eval: " + ", ".join(f"{k} {v:.4f}" for k, v in report.items()))
             if report[eval_key] > best:
                 best = report[eval_key]
-                # model.save(os.path.join(out_dir, "best.pt"))
+                model.save(os.path.join(out_dir, "best.pt"))
             log.update({f"eval/{k}": v for k, v in report.items()})
             log[f"eval/best_{eval_key}"] = best
 

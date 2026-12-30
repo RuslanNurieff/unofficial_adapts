@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn  # noqa
 import torch.nn.functional as F
 
-from modules.adapters import LoraLayer, add_lora
+from modules.adapters import add_lora, load_lora_state_dict, lora_state_dict
 from modules.backbone import Backbone
 
 
@@ -11,42 +11,50 @@ class AdapTS(nn.Module):
         self,
         adapter_layers: list[int],
         backbone: str = "hiera_tiny_224",
+        lora_rank: int = 8,
+        lora_alpha: int = 16,
     ):
         super().__init__()
-        # self.config = {
-        #     "adapter_layers": list(adapter_layers),
-        #     "adapter_ratio": adapter_ratio,
-        #     "backbone": backbone,
-        # }
+        self.config = {
+            "adapter_layers": list(adapter_layers),
+            "backbone": backbone,
+            "lora_rank": lora_rank,
+            "lora_alpha": lora_alpha,
+        }
         self.adapter_layers = adapter_layers
 
         self.backbone = Backbone(backbone, max_block=max(adapter_layers))
-        self.backbone.requires_grad_(False)
-        self.backbone.eval()
-
-        self.student = Backbone(backbone, max_block=max(adapter_layers))
+        unknown = set(adapter_layers) - self.backbone.channels.keys()
+        if unknown:
+            raise ValueError(f"unknown adapter layers {sorted(unknown)}")
 
         for i in adapter_layers:
-            add_lora(self.student.blocks[i - 1], targets=("proj", "qkv"), r=8, alpha=16) #blocks start with 0, but adapter layers start with 1
+            # blocks start with 0, but adapter layers start with 1
+            add_lora(
+                self.backbone.blocks[i - 1],
+                targets=("proj", "qkv"),
+                r=lora_rank,
+                alpha=lora_alpha,
+            )
+
+        # freeze the trunk, keep LoRA trainable, leave Hiera in eval kernels
+        self.backbone.train(True)
 
     def train(self, mode: bool = True):
         super().train(mode)
-        self.backbone.eval()
-        self.backbone.requires_grad_(False)
-        self.student.requires_grad_(False)
-        if mode:
-            for m in self.student.modules():
-                if isinstance(m, LoraLayer):
-                    m.A.requires_grad_(True)
-                    m.B.requires_grad_(True)
+        # Backbone.train keeps the trunk frozen and toggles LoRA trainability.
+        self.backbone.train(mode)
         return self
+
+    def trainable_parameters(self):
+        return [p for p in self.parameters() if p.requires_grad]
 
     def save(self, path):
         # the frozen backbone comes from pretrained weights, no need to store it
         torch.save(
             {
                 "config": self.config,
-                "adapters": self.adapters.state_dict(),
+                "lora": lora_state_dict(self.backbone),
             },
             path,
         )
@@ -55,12 +63,13 @@ class AdapTS(nn.Module):
     def from_checkpoint(cls, path, map_location=None):
         ckpt = torch.load(path, map_location=map_location)
         model = cls(**ckpt["config"])
-        model.adapters.load_state_dict(ckpt["adapters"])
+        load_lora_state_dict(model.backbone, ckpt["lora"])
         return model
 
     def forward(self, x: torch.Tensor):
-        teacher = self.backbone(x, self.adapter_layers)
-        student = self.student(x, self.adapter_layers)
+        with torch.no_grad():
+            teacher = self.backbone(x, self.adapter_layers, lora=False)
+        student = self.backbone(x, self.adapter_layers, lora=True)
         if not self.training:
             return self.post_process(teacher, student, x.shape[-2:])
 

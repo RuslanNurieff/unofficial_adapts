@@ -1,11 +1,13 @@
 from collections.abc import Sequence
 from functools import partial
-from contextlib import nullcontext
+
 import hiera
 import torch
 import torch.nn.functional as F
 from hiera.hiera_utils import Reroll, Unroll
 from torch import Tensor, nn
+
+from modules.adapters import lora_mode, set_lora_trainable
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
@@ -128,8 +130,11 @@ BACKBONES = {
 
 
 class Backbone(nn.Module):
-    """Frozen backbone, run stage by stage on [B, C, H, W] maps so that the student
-    can re-enter it after an adapter."""
+    """Frozen backbone, run stage by stage on [B, C, H, W] maps.
+
+    LoRA residuals may sit inside the stages. They stay off unless `forward` is
+    called with `lora=True`, so the same weights serve as teacher and student.
+    """
 
     def __init__(self, name: str = "hiera_tiny_224", max_block: int = 3):
         super().__init__()
@@ -148,31 +153,32 @@ class Backbone(nn.Module):
 
         self.stem = stem
         self.blocks = nn.ModuleList(stages[:max_block])
-        # what teacher and student are compared on; the student re-enters the next
-        # block with the raw adapted features
+        # what teacher and student are compared on
         self.readouts = nn.ModuleList(readouts[:max_block])
+        self.requires_grad_(False)
+        self.eval()
 
     def train(self, mode: bool = True):
-        super().train(mode)
-        if mode:
-            self.requires_grad_(False)
-            self.eval()
+        # Hiera dropout / drop-path stay off; only LoRA may train.
+        super().train(False)
+        self.requires_grad_(False)
+        set_lora_trainable(self, mode)
         return self
 
     def eval(self):
         super().eval()
-        if self.training:
-            self.requires_grad_(False)
+        self.requires_grad_(False)
         return self
 
-    def forward(self, x: Tensor, adapter_layers: list[int]):
+    def forward(self, x: Tensor, adapter_layers: list[int], lora: bool = False):
         readouts = {}
 
-        h = self.stem((x - self.mean) / self.std)
-        for i in range(1, self.max_block + 1):
-            h = self.blocks[i - 1](h)
-            if i in adapter_layers:
-                r = self.readouts[i - 1](h)
-                readouts[i] = r
+        with lora_mode(self, lora):
+            h = self.stem((x - self.mean) / self.std)
+            for i in range(1, self.max_block + 1):
+                h = self.blocks[i - 1](h)
+                if i in adapter_layers:
+                    r = self.readouts[i - 1](h)
+                    readouts[i] = r
 
         return readouts
