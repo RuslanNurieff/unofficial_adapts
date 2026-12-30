@@ -1,5 +1,6 @@
 import argparse
 
+import numpy as np
 import torch
 from moviad.utilities.evaluation.evaluator import Evaluator
 from moviad.utilities.evaluation.metrics import F1, AvgPrec, MetricLvl, ProAuc, RocAuc
@@ -17,10 +18,20 @@ METRICS = [
 ]
 
 
+def min_max_norm(x):
+    # a student identical to the teacher gives all-zero maps
+    value_range = x.max() - x.min()
+    if value_range == 0:
+        return np.zeros_like(x)
+    return (x - x.min()) / value_range
+
+
 @torch.no_grad()
-def evaluate(model: AdapTS, test_loader, device) -> dict:
+def evaluate(model: AdapTS, test_loader, device, metrics=METRICS) -> dict:
     was_training = model.training
-    report = Evaluator.evaluate(model, test_loader, METRICS, device)
+    report = Evaluator.evaluate(
+        model, test_loader, metrics, device, postprocess=min_max_norm
+    )
     model.train(was_training)
     return report
 

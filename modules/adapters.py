@@ -7,18 +7,48 @@ import torch
 import torch.nn as nn
 
 
+# initializers for the LoRA matrices A and B
+LORA_INITS = {
+    "kaiming_uniform": lambda w: nn.init.kaiming_uniform_(w, a=math.sqrt(5)),
+    "kaiming_uniform_sqrt2": lambda w: nn.init.kaiming_uniform_(w, a=math.sqrt(2)),
+    "kaiming_normal": lambda w: nn.init.kaiming_normal_(w),
+    "xavier_uniform": lambda w: nn.init.xavier_uniform_(w),
+    "normal": lambda w: nn.init.normal_(w, std=0.02),
+    "orthogonal": lambda w: nn.init.orthogonal_(w),
+}
+
+
+@torch.no_grad()
+def init_lora_weight(weight: torch.Tensor, init: str, std: float | None = None):
+    """Fill `weight` with the named initializer. With `std`, rescale the result to
+    that standard deviation, keeping only the shape of the distribution."""
+    if init not in LORA_INITS:
+        raise ValueError(f"unknown LoRA init {init!r}, options: {list(LORA_INITS)}")
+    LORA_INITS[init](weight)
+    if std is not None:
+        weight.mul_(std / weight.std())
+
+
 class LoraLayer(nn.Module):
     """Frozen linear layer plus a low-rank residual that can be switched off."""
 
-    def __init__(self, base: nn.Linear, rank: int = 8, alpha: int = 16):
+    def __init__(
+        self,
+        base: nn.Linear,
+        rank: int = 8,
+        alpha: float = 16,
+        init_a: str = "kaiming_uniform",
+        init_b: str = "normal",
+        init_b_std: float | None = None,
+    ):
         super().__init__()
         self.base = base
         in_features = self.base.in_features
         out_features = self.base.out_features
         self.A = nn.Parameter(torch.empty(rank, in_features))
-        self.B = nn.Parameter(torch.zeros(out_features, rank))
-        nn.init.kaiming_uniform_(self.A, a=math.sqrt(5))
-        nn.init.normal_(self.B, std=0.02)
+        self.B = nn.Parameter(torch.empty(out_features, rank))
+        init_lora_weight(self.A, init_a)
+        init_lora_weight(self.B, init_b, init_b_std)
         self.scale = alpha / rank
         self.enabled = True
 
@@ -32,12 +62,15 @@ class LoraLayer(nn.Module):
         return (self.B @ self.A) * self.scale
 
 
-def add_lora(module: nn.Module, targets=("proj", "qkv"), r: int = 8, alpha: int = 16):
+def add_lora(
+    module: nn.Module, targets=("proj", "qkv"), r: int = 8, alpha: float = 16, **init
+):
+    """Wrap every nn.Linear named in `targets`; `init` goes to LoraLayer."""
     for name, child in list(module.named_children()):
         if isinstance(child, nn.Linear) and name in targets:
-            setattr(module, name, LoraLayer(child, r, alpha))
-        else:
-            add_lora(child, targets, r, alpha)
+            setattr(module, name, LoraLayer(child, r, alpha, **init))
+        elif not isinstance(child, LoraLayer):
+            add_lora(child, targets, r, alpha, **init)
 
 
 def lora_layers(module: nn.Module):

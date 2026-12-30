@@ -12,14 +12,21 @@ class AdapTS(nn.Module):
         adapter_layers: list[int],
         backbone: str = "hiera_tiny_224",
         lora_rank: int = 8,
-        lora_alpha: int = 16,
+        lora_alpha: float = 16,
+        lora_targets=("proj", "qkv"),
+        init_a: str = "kaiming_uniform",
+        init_b: str = "normal",
+        init_b_std: float | None = None,
     ):
         super().__init__()
+        init = {"init_a": init_a, "init_b": init_b, "init_b_std": init_b_std}
         self.config = {
             "adapter_layers": list(adapter_layers),
             "backbone": backbone,
             "lora_rank": lora_rank,
             "lora_alpha": lora_alpha,
+            "lora_targets": list(lora_targets),
+            **init,
         }
         self.adapter_layers = adapter_layers
 
@@ -32,9 +39,10 @@ class AdapTS(nn.Module):
             # blocks start with 0, but adapter layers start with 1
             add_lora(
                 self.backbone.blocks[i - 1],
-                targets=("proj", "qkv"),
+                targets=tuple(lora_targets),
                 r=lora_rank,
                 alpha=lora_alpha,
+                **init,
             )
 
         # freeze the trunk, keep LoRA trainable, leave Hiera in eval kernels
@@ -88,8 +96,7 @@ class AdapTS(nn.Module):
 
         """
 
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        score_maps = torch.tensor([1.0], device=device)
+        score_maps = 1.0
         for j in t_feat:
             t_feat[j] = F.normalize(t_feat[j], dim=1)
             s_feat[j] = F.normalize(s_feat[j], dim=1)

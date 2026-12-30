@@ -16,5 +16,6 @@ wheels/
 data_samples/
 # Training outputs
 checkpoints/
+tuning/
 wandb/
 moviad/

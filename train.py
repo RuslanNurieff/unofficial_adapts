@@ -3,7 +3,6 @@ import os
 import time
 
 import torch
-from torch.utils.flop_counter import FlopCounterMode
 
 from model import AdapTS
 from utils.losses import stfpm_layer_losses
@@ -15,26 +14,29 @@ def train(
     adapter_ratio=1.0,
     backbone="hiera_tiny_224",
     lr=1e-3,
-    weight_decay=1e-4,
+    weight_decay=0.0,
     epochs=100,
     eval_fn=None,
     eval_every=10,
     eval_key="img_roc_auc",
     out_dir="checkpoints",
     log_fn=None,
+    model_kwargs=None,
 ):
     """eval_fn(model, device) -> dict of metrics; the best eval_key checkpoint is kept.
     log_fn(dict) receives the epoch's train losses, lr and eval metrics (e.g. wandb.log).
+    model_kwargs are extra AdapTS arguments (LoRA rank, alpha, init, ...).
+    out_dir=None trains without saving checkpoints.
     """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
     if device.type == "cuda":
         torch.backends.cudnn.benchmark = True  # fixed input size -> faster convs
 
-    model = AdapTS(list(adapter_layers), backbone).to(device)
+    model = AdapTS(list(adapter_layers), backbone, **(model_kwargs or {})).to(device)
     model.train()
     optimizer = torch.optim.AdamW(
-        model.trainable_parameters(), lr=lr, weight_decay=0
+        model.trainable_parameters(), lr=lr, weight_decay=weight_decay
     )
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
 
@@ -55,10 +57,10 @@ def train(
         if param.requires_grad
     )
 
-    os.makedirs(out_dir, exist_ok=True)
+    if out_dir is not None:
+        os.makedirs(out_dir, exist_ok=True)
     best = float("-inf")
 
-    get_flop_count = None
     train_start = time.perf_counter()
 
     for epoch in range(epochs):
@@ -67,21 +69,16 @@ def train(
         model.train()  # adapters go to train mode, backbone stays in eval
         totals = {"loss": 0.0, **{f"loss_layer{k}": 0.0 for k in model.adapter_layers}}
 
-        counter = (
-            FlopCounterMode(display=False) if is_last else contextlib.nullcontext()
-        )
-
         for sample in train_loader:
             image = sample.to(device, non_blocking=True)
-            with counter as fc:
-                with autocast():
-                    teacher, student = model(image)
-                    layer_losses = stfpm_layer_losses(teacher, student)
-                    loss = sum(layer_losses.values())
+            with autocast():
+                teacher, student = model(image)
+                layer_losses = stfpm_layer_losses(teacher, student)
+                loss = sum(layer_losses.values())
 
-                optimizer.zero_grad(set_to_none=True)
-                loss.backward()
-                optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
 
             totals["loss"] += loss.item()
             for k, v in layer_losses.items():
@@ -106,19 +103,17 @@ def train(
         }
         log.update({f"train/{k}": v / n for k, v in totals.items()})
 
-        model.save(os.path.join(out_dir, "last.pt"))
-        if is_last:
-            get_flop_count = fc.get_total_flops() / image.shape[0]
-            print(f"Training FLOPs per sample: {get_flop_count / 1e9:.2f} GFLOPs")
+        if out_dir is not None:
+            model.save(os.path.join(out_dir, "last.pt"))
 
-            
         total_time = time.perf_counter() - train_start
         if eval_fn is not None and ((epoch + 1) % eval_every == 0 or is_last):
             report = eval_fn(model, device)
             print("  eval: " + ", ".join(f"{k} {v:.4f}" for k, v in report.items()))
             if report[eval_key] > best:
                 best = report[eval_key]
-                model.save(os.path.join(out_dir, "best.pt"))
+                if out_dir is not None:
+                    model.save(os.path.join(out_dir, "best.pt"))
             log.update({f"eval/{k}": v for k, v in report.items()})
             log[f"eval/best_{eval_key}"] = best
 
